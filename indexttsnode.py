@@ -49,10 +49,25 @@ speakers_dir = os.path.join(models_dir, "TTS", "speakers")
 
 if torch.cuda.is_available():
     device = "cuda"
+elif torch.xpu.is_available():
+    device = "xpu"
 elif hasattr(torch, "mps") and torch.backends.mps.is_available():
     device = "mps"
 else:
     device = "cpu"
+
+
+def torch_empty_cache(device):
+    try:
+        if "cuda" in str(device):
+            torch.cuda.empty_cache()
+        elif "xpu" in str(device):
+            torch.xpu.empty_cache()
+        elif "mps" in str(device):
+            torch.mps.empty_cache()
+    except Exception as e:
+        pass
+
 
 class AudioCacheManager:
     def __init__(self, cache_dir: str):
@@ -143,6 +158,10 @@ class IndexTTS2:
             self.device = "cuda:0"
             self.is_fp16 = is_fp16
             self.use_cuda_kernel = use_cuda_kernel is None or use_cuda_kernel
+        elif torch.xpu.is_available():
+            self.device = "xpu:0"
+            self.is_fp16 = is_fp16
+            self.use_cuda_kernel = False
         elif hasattr(torch, "mps") and torch.backends.mps.is_available():
             self.device = "mps"
             self.is_fp16 = False  # Use float16 on MPS is overhead than float32
@@ -301,6 +320,8 @@ class IndexTTS2:
         try:
             if "cuda" in str(self.device):
                 torch.cuda.empty_cache()
+            elif "xpu" in str(self.device):
+                torch.xpu.empty_cache()
             elif "mps" in str(self.device):
                 torch.mps.empty_cache()
         except Exception as e:
@@ -806,6 +827,10 @@ class IndexTTS:
             self.device = "cuda:0"
             self.is_fp16 = is_fp16
             self.use_cuda_kernel = use_cuda_kernel is None or use_cuda_kernel
+        elif torch.xpu.is_available():
+            self.device = "xpu:0"
+            self.is_fp16 = is_fp16
+            self.use_cuda_kernel = False
         elif hasattr(torch, "mps") and torch.backends.mps.is_available():
             self.device = "mps"
             self.is_fp16 = False # Use float16 on MPS is overhead than float32
@@ -900,7 +925,6 @@ class IndexTTS:
         gc.collect()
         self.torch_empty_cache()
 
-
     def remove_long_silence(self, codes: torch.Tensor, silent_token=52, max_consecutive=30):
         """
         Shrink special tokens (silent_token and stop_mel_token) in codes
@@ -965,7 +989,7 @@ class IndexTTS:
         outputs: List[Dict] = []
         for idx, sent in enumerate(sentences):
             outputs.append({"idx": idx, "sent": sent, "len": len(sent)})
-       
+
         if len(outputs) > bucket_max_size:
             # split sentences into buckets by sentence length
             buckets: List[List[Dict]] = []
@@ -1037,6 +1061,8 @@ class IndexTTS:
         try:
             if "cuda" in str(self.device):
                 torch.cuda.empty_cache()
+            elif "xpu" in str(self.device):
+                torch.xpu.empty_cache()
             elif "mps" in str(self.device):
                 torch.mps.empty_cache()
         except Exception as e:
@@ -1045,7 +1071,6 @@ class IndexTTS:
     def _set_gr_progress(self, value, desc):
         if self.gr_progress is not None:
             self.gr_progress(value, desc=desc)
-
 
     # 快速推理：对于“多句长文本”，可实现至少 2~10 倍以上的速度提升~ （First modified by sunnyboxs 2025-04-16）
     def infer_fast(self, audio_prompt, text, verbose=False, max_text_tokens_per_sentence=100, sentences_bucket_max_size=4, **generation_kwargs):
@@ -1059,7 +1084,7 @@ class IndexTTS:
                 - 越小，bucket数量越多，batch越少，推理速度越*慢*，占用内存和质量更接近于非快速推理
         """
         print(">> start fast inference...")
-        
+
         self._set_gr_progress(0, "start fast inference...")
         if verbose:
             print(f"origin text:{text}")
@@ -1137,8 +1162,7 @@ class IndexTTS:
                     text_token_syms = self.tokenizer.convert_ids_to_tokens(text_tokens[0].tolist())
                     print("text_token_syms is same as sentence tokens", text_token_syms == sent) 
                 temp_tokens.append(text_tokens)
-        
-            
+
         # Sequential processing of bucketing data
         all_batch_num = sum(len(s) for s in all_sentences)
         all_batch_codes = []
@@ -1470,7 +1494,7 @@ class IndexTTSRun:
             cfg_path=f"{current_dir}/checkpoints/config_v1_5.yaml"
         else:
             cfg_path=f"{current_dir}/checkpoints/config.yaml"
-        
+
         waveform = audio["waveform"].squeeze(0)
         sr = audio["sample_rate"]
         audio_prompt = AudioCacheManager(cache_dir).process_audio(waveform, sr)
@@ -1546,13 +1570,14 @@ class IndexTTSRun:
         if unload_model:
             INDEX_TTS.clean()
             INDEX_TTS = None
-            torch.cuda.empty_cache()
+            torch_empty_cache(device)
+            # torch.cuda.empty_cache()
 
         return ({"waveform": res[0].unsqueeze(0), "sample_rate": res[1]},)
 
     def get_speaker_text_audio(self, text, audio_1, audio_2):
         import re
-        
+
         pattern = r'(\[s?S?1\]|\[s?S?2\])\s*([\s\S]*?)(?=\[s?S?[12]\]|$)'
         matches = re.findall(pattern, text)
         if len(matches) == 0:
@@ -1564,13 +1589,13 @@ class IndexTTSRun:
         for label, content in matches:
             labels.append(label)
             contents.append(content)
-        
+
         audios = [
             audio_1 if i.lower() == '[s1]' else audio_2 for i in labels
         ]
-        
+
         return sorted(zip(contents, audios, range(len(contents))), key=lambda x: x[1])
-    
+
 
 from typing import List, Optional, Union
 
@@ -1854,7 +1879,9 @@ class IndexTTS2Run:
         if unload_model:
             INDEX_TTS2.clean()
             INDEX_TTS2 = None
-            torch.cuda.empty_cache()
+            torch_empty_cache(device)
+            # torch.cuda.empty_cache()
+
 
         return ({"waveform": res[0].unsqueeze(0), "sample_rate": res[1]},)
 

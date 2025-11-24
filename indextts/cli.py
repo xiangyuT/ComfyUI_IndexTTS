@@ -47,6 +47,8 @@ def main():
     if args.device is None:
         if torch.cuda.is_available():
             args.device = "cuda:0"
+        elif torch.xpu.is_available():
+            args.device = "xpu:0"
         elif torch.mps.is_available():
             args.device = "mps"
         else:
